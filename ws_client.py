@@ -11,10 +11,12 @@ class WebSocketManager:
         logger,
         on_message: Optional[Callable[[str], None]] = None,
         on_status_change: Optional[Callable[[bool], None]] = None,
+        handshake_enabled: bool = True,
     ) -> None:
         self.logger = logger
         self.on_message = on_message
         self.on_status_change = on_status_change
+        self.handshake_enabled = handshake_enabled
         self.ws_app = None
         self.ws_thread = None
         self.connected = False
@@ -69,6 +71,46 @@ class WebSocketManager:
         except Exception as exc:
             self.logger.log(f"WebSocket send error: {exc}")
 
+    def _build_handshake_payload(self) -> dict:
+        """Build and validate handshake payload."""
+        payload = {
+            "action": "handshake",
+            "clientId": "device-123",
+            "version": "1.0",
+            "capabilities": ["subscribe", "echo", "ping"],
+            "sessionToken": "optional-token-here",
+        }
+        return payload
+
+    def _validate_handshake_payload(self, payload: dict) -> bool:
+        """Validate required fields in handshake payload."""
+        required_fields = ["action", "clientId", "version"]
+        for field in required_fields:
+            if field not in payload:
+                self.logger.log(f"Handshake validation failed: missing field '{field}'")
+                return False
+            if not isinstance(payload[field], str):
+                self.logger.log(f"Handshake validation failed: field '{field}' must be string")
+                return False
+        return True
+
+    def _send_handshake_after_delay(self) -> None:
+        """Send handshake after a short delay (within 500ms)."""
+        def send_handshake() -> None:
+            try:
+                payload = self._build_handshake_payload()
+                if self._validate_handshake_payload(payload):
+                    self.send_json(payload)
+                    self.logger.log("Handshake message sent.")
+                else:
+                    self.logger.log("Handshake skipped due to validation failure.")
+            except Exception as exc:
+                self.logger.log(f"Handshake send error: {exc}")
+        
+        # Send after 100ms to ensure connection is fully established
+        threading.Timer(0.1, send_handshake).start()
+
+
     def _set_connected(self, value: bool) -> None:
         self.connected = value
         if self.on_status_change:
@@ -77,8 +119,20 @@ class WebSocketManager:
     def _on_open(self, _ws) -> None:
         self._set_connected(True)
         self.logger.log("WebSocket connected.")
+        
+        # Auto-send handshake if enabled
+        if self.handshake_enabled:
+            self._send_handshake_after_delay()
 
     def _on_message(self, _ws, message: str) -> None:
+        # Check if this is a handshake response
+        try:
+            msg_data = json.loads(message)
+            if msg_data.get("action") == "handshake_response":
+                self.logger.log(f"Handshake response received: {message}")
+        except (json.JSONDecodeError, AttributeError):
+            pass
+        
         if self.on_message:
             self.on_message(message)
         else:
